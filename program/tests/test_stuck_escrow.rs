@@ -535,6 +535,9 @@ fn test_end_to_end_close_mint_case() {
         .build()
         .account;
 
+    let dev_fee_address =
+        spl_token_wrap::get_dev_fee_address(&unwrapped_mint.key, &spl_token_2022_interface::id());
+
     let wrap_ix = spl_token_wrap::instruction::wrap(
         &spl_token_wrap::id(),
         &recipient_wrapped_addr,
@@ -545,6 +548,7 @@ fn test_end_to_end_close_mint_case() {
         &unwrapped_token_account_addr,
         &unwrapped_mint.key,
         &escrow_address,
+        &dev_fee_address,
         &payer,
         &[],
         wrap_amount,
@@ -592,6 +596,9 @@ fn test_end_to_end_close_mint_case() {
         mollusk_svm_programs_token::associated_token::keyed_account(),
         (recipient_wrapped_addr, Account::default()),
         (unwrapped_token_account_addr, unwrapped_token_account),
+        // wrap_amount is below the 0.1 bps threshold, so the dev fee account is
+        // only address-checked, never written
+        (dev_fee_address, Account::default()),
     ];
 
     let success_check = [Check::success()];

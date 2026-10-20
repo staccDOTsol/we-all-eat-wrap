@@ -26,9 +26,13 @@ use {
     solana_signature::Signature,
     solana_signer::Signer,
     solana_transaction::Transaction,
-    spl_associated_token_account_interface::address::get_associated_token_address_with_program_id,
+    spl_associated_token_account_interface::{
+        address::get_associated_token_address_with_program_id,
+        instruction::create_associated_token_account_idempotent,
+    },
     spl_token_wrap::{
-        get_escrow_address, get_wrapped_mint_address, get_wrapped_mint_authority, instruction::wrap,
+        get_dev_fee_address, get_escrow_address, get_wrapped_mint_address,
+        get_wrapped_mint_authority, instruction::wrap, DEV_FEE_AUTHORITY,
     },
     std::{
         fmt::{Display, Formatter},
@@ -262,6 +266,14 @@ pub async fn command_wrap(
         &args.wrapped_token_program,
     );
 
+    let dev_fee_account = get_dev_fee_address(&unwrapped_mint, &unwrapped_token_program);
+    let create_dev_fee_account = create_associated_token_account_idempotent(
+        &payer.pubkey(),
+        &DEV_FEE_AUTHORITY,
+        &unwrapped_mint,
+        &unwrapped_token_program,
+    );
+
     let instruction = wrap(
         &spl_token_wrap::id(),
         &recipient_token_account,
@@ -272,6 +284,7 @@ pub async fn command_wrap(
         &args.unwrapped_token_account,
         &unwrapped_mint,
         &escrow_account,
+        &dev_fee_account,
         &transfer_authority_signer.pubkey(),
         &multisig_pubkeys.iter().collect::<Vec<&Pubkey>>(),
         args.amount,
@@ -303,7 +316,10 @@ pub async fn command_wrap(
         }
     }
 
-    let mut transaction = Transaction::new_with_payer(&[instruction], Some(&payer.pubkey()));
+    let mut transaction = Transaction::new_with_payer(
+        &[create_dev_fee_account, instruction],
+        Some(&payer.pubkey()),
+    );
     transaction.partial_sign(&signers, blockhash);
 
     if !args.sign_only {

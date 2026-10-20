@@ -1,8 +1,8 @@
 {
-    "name": "@solana-program/token-wrap",
-    "version": "2.7.1",
-    "description": "Javascript helpers for interacting with the Solana Token Wrap program",
-    "author": "Anza Maintainers <maintainers@anza.xyz>",
+    "name": "@staccoverflow/token-wrap-client",
+    "version": "0.1.0",
+    "description": "TypeScript client for the Liquid Cults fork of the Solana Token Wrap program (4Rp8SZWMPgCuhTKpKSDMzrSejjQpmQBN9DZgPdsp8i6X): escrow/supply pricing and a 0.1 bps dev fee (dev fee token account at Wrap/Unwrap account index 8)",
+    "author": "stacc <@STACCoverflow>",
     "license": "Apache-2.0",
     "sideEffects": false,
     "module": "./dist/src/index.mjs",
@@ -28,7 +28,7 @@
         "lint:fix": "oxlint --fix src",
         "format": "oxfmt --write .",
         "format:check": "oxfmt --check .",
-        "test": "exit 0",
+        "test": "tsc -p tsconfig.test.json && tsx --test test/*.test.ts",
         "example:single-signer": "tsx src/examples/single-signer.ts",
         "example:multisig": "tsx src/examples/multisig.ts",
         "prepublishOnly": "pnpm build"
@@ -39,10 +39,10 @@
     },
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/solana-program/token-wrap.git"
+        "url": "git+https://github.com/staccDOTsol/we-all-eat-wrap.git"
     },
     "bugs": {
-        "url": "https://github.com/solana-program/token-wrap/issues"
+        "url": "https://github.com/staccDOTsol/we-all-eat-wrap/issues"
     },
     "peerDependencies": {
         "@solana/kit": "^8.3.0"

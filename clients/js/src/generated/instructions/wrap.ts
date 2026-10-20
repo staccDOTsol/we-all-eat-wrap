@@ -33,7 +33,12 @@ import {
     type TransactionSigner,
     type WritableAccount,
 } from '@solana/kit';
-import { getAccountMetaFactory, type ResolvedInstructionAccount } from '@solana/program-client-core';
+import {
+    getAccountMetaFactory,
+    getAddressFromResolvedInstructionAccount,
+    type ResolvedInstructionAccount,
+} from '@solana/program-client-core';
+import { findDevFeeTokenAccountPda } from '../pdas';
 import { TOKEN_WRAP_PROGRAM_ADDRESS } from '../programs';
 
 export const WRAP_DISCRIMINATOR = 1;
@@ -52,6 +57,7 @@ export type WrapInstruction<
     TAccountUnwrappedTokenAccount extends string | AccountMeta<string> = string,
     TAccountUnwrappedMint extends string | AccountMeta<string> = string,
     TAccountUnwrappedEscrow extends string | AccountMeta<string> = string,
+    TAccountDevFeeTokenAccount extends string | AccountMeta<string> = string,
     TAccountTransferAuthority extends string | AccountMeta<string> = string,
     TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
@@ -76,6 +82,9 @@ export type WrapInstruction<
                 : TAccountUnwrappedTokenAccount,
             TAccountUnwrappedMint extends string ? ReadonlyAccount<TAccountUnwrappedMint> : TAccountUnwrappedMint,
             TAccountUnwrappedEscrow extends string ? WritableAccount<TAccountUnwrappedEscrow> : TAccountUnwrappedEscrow,
+            TAccountDevFeeTokenAccount extends string
+                ? WritableAccount<TAccountDevFeeTokenAccount>
+                : TAccountDevFeeTokenAccount,
             TAccountTransferAuthority extends string
                 ? ReadonlyAccount<TAccountTransferAuthority>
                 : TAccountTransferAuthority,
@@ -115,7 +124,7 @@ export function getWrapInstructionDataCodec(): FixedSizeCodec<WrapInstructionDat
     return combineCodec(getWrapInstructionDataEncoder(), getWrapInstructionDataDecoder());
 }
 
-export type WrapInput<
+export type WrapAsyncInput<
     TAccountRecipientWrappedTokenAccount extends string = string,
     TAccountWrappedMint extends string = string,
     TAccountWrappedMintAuthority extends string = string,
@@ -124,6 +133,7 @@ export type WrapInput<
     TAccountUnwrappedTokenAccount extends string = string,
     TAccountUnwrappedMint extends string = string,
     TAccountUnwrappedEscrow extends string = string,
+    TAccountDevFeeTokenAccount extends string = string,
     TAccountTransferAuthority extends string = string,
 > = {
     /** The token account to receive the wrapped tokens. */
@@ -151,6 +161,177 @@ export type WrapInput<
      * Address must be ATA: get_escrow_address(unwrapped_mint, unwrapped_token_program, wrapped_token_program)
      */
     unwrappedEscrow: Address<TAccountUnwrappedEscrow>;
+    /**
+     * The dev fee token account, receives 0.1 bps of the unwrapped-side amount.
+     * Address must be ATA: get_dev_fee_address(unwrapped_mint, unwrapped_token_program),
+     * i.e. the ATA of the dev fee authority for the unwrapped mint under the unwrapped token program.
+     */
+    devFeeTokenAccount?: Address<TAccountDevFeeTokenAccount>;
+    /** The authority to transfer the unwrapped tokens. */
+    transferAuthority: Address<TAccountTransferAuthority> | TransactionSigner<TAccountTransferAuthority>;
+    amount: WrapInstructionDataArgs['amount'];
+    multiSigners?: Array<TransactionSigner>;
+};
+
+export async function getWrapInstructionAsync<
+    TAccountRecipientWrappedTokenAccount extends string,
+    TAccountWrappedMint extends string,
+    TAccountWrappedMintAuthority extends string,
+    TAccountUnwrappedTokenProgram extends string,
+    TAccountWrappedTokenProgram extends string,
+    TAccountUnwrappedTokenAccount extends string,
+    TAccountUnwrappedMint extends string,
+    TAccountUnwrappedEscrow extends string,
+    TAccountDevFeeTokenAccount extends string,
+    TAccountTransferAuthority extends string,
+    TProgramAddress extends Address = typeof TOKEN_WRAP_PROGRAM_ADDRESS,
+>(
+    input: WrapAsyncInput<
+        TAccountRecipientWrappedTokenAccount,
+        TAccountWrappedMint,
+        TAccountWrappedMintAuthority,
+        TAccountUnwrappedTokenProgram,
+        TAccountWrappedTokenProgram,
+        TAccountUnwrappedTokenAccount,
+        TAccountUnwrappedMint,
+        TAccountUnwrappedEscrow,
+        TAccountDevFeeTokenAccount,
+        TAccountTransferAuthority
+    >,
+    config?: { programAddress?: TProgramAddress },
+): Promise<
+    WrapInstruction<
+        TProgramAddress,
+        TAccountRecipientWrappedTokenAccount,
+        TAccountWrappedMint,
+        TAccountWrappedMintAuthority,
+        TAccountUnwrappedTokenProgram,
+        TAccountWrappedTokenProgram,
+        TAccountUnwrappedTokenAccount,
+        TAccountUnwrappedMint,
+        TAccountUnwrappedEscrow,
+        TAccountDevFeeTokenAccount,
+        (typeof input)['transferAuthority'] extends TransactionSigner<TAccountTransferAuthority>
+            ? ReadonlySignerAccount<TAccountTransferAuthority> & AccountSignerMeta<TAccountTransferAuthority>
+            : TAccountTransferAuthority
+    >
+> {
+    // Program address.
+    const programAddress = config?.programAddress ?? TOKEN_WRAP_PROGRAM_ADDRESS;
+
+    // Original accounts.
+    const originalAccounts = {
+        recipientWrappedTokenAccount: { value: input.recipientWrappedTokenAccount ?? null, isWritable: true },
+        wrappedMint: { value: input.wrappedMint ?? null, isWritable: true },
+        wrappedMintAuthority: { value: input.wrappedMintAuthority ?? null, isWritable: false },
+        unwrappedTokenProgram: { value: input.unwrappedTokenProgram ?? null, isWritable: false },
+        wrappedTokenProgram: { value: input.wrappedTokenProgram ?? null, isWritable: false },
+        unwrappedTokenAccount: { value: input.unwrappedTokenAccount ?? null, isWritable: true },
+        unwrappedMint: { value: input.unwrappedMint ?? null, isWritable: false },
+        unwrappedEscrow: { value: input.unwrappedEscrow ?? null, isWritable: true },
+        devFeeTokenAccount: { value: input.devFeeTokenAccount ?? null, isWritable: true },
+        transferAuthority: { value: input.transferAuthority ?? null, isWritable: false },
+    };
+    const accounts = originalAccounts as Record<keyof typeof originalAccounts, ResolvedInstructionAccount>;
+
+    // Original args.
+    const args = { ...input };
+
+    // Resolve default values.
+    if (!accounts.devFeeTokenAccount.value) {
+        accounts.devFeeTokenAccount.value = await findDevFeeTokenAccountPda({
+            unwrappedTokenProgram: getAddressFromResolvedInstructionAccount(
+                'unwrappedTokenProgram',
+                accounts.unwrappedTokenProgram.value,
+            ),
+            unwrappedMint: getAddressFromResolvedInstructionAccount('unwrappedMint', accounts.unwrappedMint.value),
+        });
+    }
+
+    // Remaining accounts.
+    const remainingAccounts: AccountMeta[] = (args.multiSigners ?? []).map(signer => ({
+        address: signer.address,
+        role: AccountRole.READONLY_SIGNER,
+        signer,
+    }));
+
+    const getAccountMeta = getAccountMetaFactory(programAddress, 'programId');
+    return Object.freeze({
+        accounts: [
+            getAccountMeta('recipientWrappedTokenAccount', accounts.recipientWrappedTokenAccount),
+            getAccountMeta('wrappedMint', accounts.wrappedMint),
+            getAccountMeta('wrappedMintAuthority', accounts.wrappedMintAuthority),
+            getAccountMeta('unwrappedTokenProgram', accounts.unwrappedTokenProgram),
+            getAccountMeta('wrappedTokenProgram', accounts.wrappedTokenProgram),
+            getAccountMeta('unwrappedTokenAccount', accounts.unwrappedTokenAccount),
+            getAccountMeta('unwrappedMint', accounts.unwrappedMint),
+            getAccountMeta('unwrappedEscrow', accounts.unwrappedEscrow),
+            getAccountMeta('devFeeTokenAccount', accounts.devFeeTokenAccount),
+            getAccountMeta('transferAuthority', accounts.transferAuthority),
+            ...remainingAccounts,
+        ],
+        data: getWrapInstructionDataEncoder().encode(args as WrapInstructionDataArgs),
+        programAddress,
+    } as WrapInstruction<
+        TProgramAddress,
+        TAccountRecipientWrappedTokenAccount,
+        TAccountWrappedMint,
+        TAccountWrappedMintAuthority,
+        TAccountUnwrappedTokenProgram,
+        TAccountWrappedTokenProgram,
+        TAccountUnwrappedTokenAccount,
+        TAccountUnwrappedMint,
+        TAccountUnwrappedEscrow,
+        TAccountDevFeeTokenAccount,
+        (typeof input)['transferAuthority'] extends TransactionSigner<TAccountTransferAuthority>
+            ? ReadonlySignerAccount<TAccountTransferAuthority> & AccountSignerMeta<TAccountTransferAuthority>
+            : TAccountTransferAuthority
+    >);
+}
+
+export type WrapInput<
+    TAccountRecipientWrappedTokenAccount extends string = string,
+    TAccountWrappedMint extends string = string,
+    TAccountWrappedMintAuthority extends string = string,
+    TAccountUnwrappedTokenProgram extends string = string,
+    TAccountWrappedTokenProgram extends string = string,
+    TAccountUnwrappedTokenAccount extends string = string,
+    TAccountUnwrappedMint extends string = string,
+    TAccountUnwrappedEscrow extends string = string,
+    TAccountDevFeeTokenAccount extends string = string,
+    TAccountTransferAuthority extends string = string,
+> = {
+    /** The token account to receive the wrapped tokens. */
+    recipientWrappedTokenAccount: Address<TAccountRecipientWrappedTokenAccount>;
+    /**
+     * Wrapped mint, must be initialized, address must be:
+     * `get_wrapped_mint_address(unwrapped_mint_address, wrapped_token_program_id)`
+     */
+    wrappedMint: Address<TAccountWrappedMint>;
+    /**
+     * The PDA authority of the wrapped mint, address must be
+     * `get_wrapped_mint_authority(wrapped_mint)`
+     */
+    wrappedMintAuthority: Address<TAccountWrappedMintAuthority>;
+    /** The token program of the unwrapped tokens. */
+    unwrappedTokenProgram: Address<TAccountUnwrappedTokenProgram>;
+    /** The token program of the wrapped tokens. */
+    wrappedTokenProgram: Address<TAccountWrappedTokenProgram>;
+    /** The source token account for the unwrapped tokens. */
+    unwrappedTokenAccount: Address<TAccountUnwrappedTokenAccount>;
+    /** The mint of the unwrapped tokens. */
+    unwrappedMint: Address<TAccountUnwrappedMint>;
+    /**
+     * The escrow account that holds the unwrapped tokens.
+     * Address must be ATA: get_escrow_address(unwrapped_mint, unwrapped_token_program, wrapped_token_program)
+     */
+    unwrappedEscrow: Address<TAccountUnwrappedEscrow>;
+    /**
+     * The dev fee token account, receives 0.1 bps of the unwrapped-side amount.
+     * Address must be ATA: get_dev_fee_address(unwrapped_mint, unwrapped_token_program),
+     * i.e. the ATA of the dev fee authority for the unwrapped mint under the unwrapped token program.
+     */
+    devFeeTokenAccount: Address<TAccountDevFeeTokenAccount>;
     /** The authority to transfer the unwrapped tokens. */
     transferAuthority: Address<TAccountTransferAuthority> | TransactionSigner<TAccountTransferAuthority>;
     amount: WrapInstructionDataArgs['amount'];
@@ -166,6 +347,7 @@ export function getWrapInstruction<
     TAccountUnwrappedTokenAccount extends string,
     TAccountUnwrappedMint extends string,
     TAccountUnwrappedEscrow extends string,
+    TAccountDevFeeTokenAccount extends string,
     TAccountTransferAuthority extends string,
     TProgramAddress extends Address = typeof TOKEN_WRAP_PROGRAM_ADDRESS,
 >(
@@ -178,6 +360,7 @@ export function getWrapInstruction<
         TAccountUnwrappedTokenAccount,
         TAccountUnwrappedMint,
         TAccountUnwrappedEscrow,
+        TAccountDevFeeTokenAccount,
         TAccountTransferAuthority
     >,
     config?: { programAddress?: TProgramAddress },
@@ -191,6 +374,7 @@ export function getWrapInstruction<
     TAccountUnwrappedTokenAccount,
     TAccountUnwrappedMint,
     TAccountUnwrappedEscrow,
+    TAccountDevFeeTokenAccount,
     (typeof input)['transferAuthority'] extends TransactionSigner<TAccountTransferAuthority>
         ? ReadonlySignerAccount<TAccountTransferAuthority> & AccountSignerMeta<TAccountTransferAuthority>
         : TAccountTransferAuthority
@@ -208,6 +392,7 @@ export function getWrapInstruction<
         unwrappedTokenAccount: { value: input.unwrappedTokenAccount ?? null, isWritable: true },
         unwrappedMint: { value: input.unwrappedMint ?? null, isWritable: false },
         unwrappedEscrow: { value: input.unwrappedEscrow ?? null, isWritable: true },
+        devFeeTokenAccount: { value: input.devFeeTokenAccount ?? null, isWritable: true },
         transferAuthority: { value: input.transferAuthority ?? null, isWritable: false },
     };
     const accounts = originalAccounts as Record<keyof typeof originalAccounts, ResolvedInstructionAccount>;
@@ -233,6 +418,7 @@ export function getWrapInstruction<
             getAccountMeta('unwrappedTokenAccount', accounts.unwrappedTokenAccount),
             getAccountMeta('unwrappedMint', accounts.unwrappedMint),
             getAccountMeta('unwrappedEscrow', accounts.unwrappedEscrow),
+            getAccountMeta('devFeeTokenAccount', accounts.devFeeTokenAccount),
             getAccountMeta('transferAuthority', accounts.transferAuthority),
             ...remainingAccounts,
         ],
@@ -248,6 +434,7 @@ export function getWrapInstruction<
         TAccountUnwrappedTokenAccount,
         TAccountUnwrappedMint,
         TAccountUnwrappedEscrow,
+        TAccountDevFeeTokenAccount,
         (typeof input)['transferAuthority'] extends TransactionSigner<TAccountTransferAuthority>
             ? ReadonlySignerAccount<TAccountTransferAuthority> & AccountSignerMeta<TAccountTransferAuthority>
             : TAccountTransferAuthority
@@ -285,8 +472,14 @@ export type ParsedWrapInstruction<
          * Address must be ATA: get_escrow_address(unwrapped_mint, unwrapped_token_program, wrapped_token_program)
          */
         unwrappedEscrow: TAccountMetas[7];
+        /**
+         * The dev fee token account, receives 0.1 bps of the unwrapped-side amount.
+         * Address must be ATA: get_dev_fee_address(unwrapped_mint, unwrapped_token_program),
+         * i.e. the ATA of the dev fee authority for the unwrapped mint under the unwrapped token program.
+         */
+        devFeeTokenAccount: TAccountMetas[8];
         /** The authority to transfer the unwrapped tokens. */
-        transferAuthority: TAccountMetas[8];
+        transferAuthority: TAccountMetas[9];
     };
     data: WrapInstructionData;
 };
@@ -296,10 +489,10 @@ export function parseWrapInstruction<TProgram extends string, TAccountMetas exte
         InstructionWithAccounts<TAccountMetas> &
         InstructionWithData<ReadonlyUint8Array>,
 ): ParsedWrapInstruction<TProgram, TAccountMetas> {
-    if (instruction.accounts.length < 9) {
+    if (instruction.accounts.length < 10) {
         throw new SolanaError(SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS, {
             actualAccountMetas: instruction.accounts.length,
-            expectedAccountMetas: 9,
+            expectedAccountMetas: 10,
         });
     }
     let accountIndex = 0;
@@ -319,6 +512,7 @@ export function parseWrapInstruction<TProgram extends string, TAccountMetas exte
             unwrappedTokenAccount: getNextAccount(),
             unwrappedMint: getNextAccount(),
             unwrappedEscrow: getNextAccount(),
+            devFeeTokenAccount: getNextAccount(),
             transferAuthority: getNextAccount(),
         },
         data: getWrapInstructionDataDecoder().decode(instruction.data),

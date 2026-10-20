@@ -5,7 +5,7 @@
   "program": {
     "kind": "programNode",
     "name": "tokenWrap",
-    "publicKey": "TwRapQCDhWkZRrDaHfZGuHxkZ91gHDRkyuzNqeU5MgR",
+    "publicKey": "4Rp8SZWMPgCuhTKpKSDMzrSejjQpmQBN9DZgPdsp8i6X",
     "version": "0.1.0",
     "accounts": [
       {
@@ -151,8 +151,10 @@
         "kind": "instructionNode",
         "name": "wrap",
         "docs": [
-          "Move a user's unwrapped tokens into an escrow account and mint the same",
-          "number of wrapped tokens into the provided account."
+          "Move a user's unwrapped tokens into an escrow account and mint wrapped",
+          "tokens into the provided account at the escrow / supply rate.",
+          "A dev fee of 0.1 bps of the amount is sent to the dev fee token account",
+          "instead of the escrow."
         ],
         "optionalAccountStrategy": "programId",
         "accounts": [
@@ -241,6 +243,43 @@
           },
           {
             "kind": "instructionAccountNode",
+            "name": "devFeeTokenAccount",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "The dev fee token account, receives 0.1 bps of the unwrapped-side amount.",
+              "Address must be ATA: get_dev_fee_address(unwrapped_mint, unwrapped_token_program),",
+              "i.e. the ATA of the dev fee authority for the unwrapped mint under the unwrapped token program."
+            ],
+            "defaultValue": {
+              "kind": "pdaValueNode",
+              "pda": {
+                "kind": "pdaLinkNode",
+                "name": "devFeeTokenAccount"
+              },
+              "seeds": [
+                {
+                  "kind": "pdaSeedValueNode",
+                  "name": "unwrappedTokenProgram",
+                  "value": {
+                    "kind": "accountValueNode",
+                    "name": "unwrappedTokenProgram"
+                  }
+                },
+                {
+                  "kind": "pdaSeedValueNode",
+                  "name": "unwrappedMint",
+                  "value": {
+                    "kind": "accountValueNode",
+                    "name": "unwrappedMint"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "kind": "instructionAccountNode",
             "name": "transferAuthority",
             "isWritable": false,
             "isSigner": "either",
@@ -304,7 +343,9 @@
         "kind": "instructionNode",
         "name": "unwrap",
         "docs": [
-          "Burns wrapped tokens and releases unwrapped tokens from the escrow account."
+          "Burns wrapped tokens and releases unwrapped tokens from the escrow account",
+          "at the escrow / supply rate. A dev fee of 0.1 bps of the payout is sent",
+          "to the dev fee token account instead of the recipient."
         ],
         "optionalAccountStrategy": "programId",
         "accounts": [
@@ -390,6 +431,43 @@
               "The wrapped mint account, address must be:",
               "`get_wrapped_mint_address(unwrapped_mint_address, wrapped_token_program_id)`"
             ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "devFeeTokenAccount",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "The dev fee token account, receives 0.1 bps of the unwrapped-side amount.",
+              "Address must be ATA: get_dev_fee_address(unwrapped_mint, unwrapped_token_program),",
+              "i.e. the ATA of the dev fee authority for the unwrapped mint under the unwrapped token program."
+            ],
+            "defaultValue": {
+              "kind": "pdaValueNode",
+              "pda": {
+                "kind": "pdaLinkNode",
+                "name": "devFeeTokenAccount"
+              },
+              "seeds": [
+                {
+                  "kind": "pdaSeedValueNode",
+                  "name": "unwrappedTokenProgram",
+                  "value": {
+                    "kind": "accountValueNode",
+                    "name": "unwrappedTokenProgram"
+                  }
+                },
+                {
+                  "kind": "pdaSeedValueNode",
+                  "name": "unwrappedMint",
+                  "value": {
+                    "kind": "accountValueNode",
+                    "name": "unwrappedMint"
+                  }
+                }
+              ]
+            }
           },
           {
             "kind": "instructionAccountNode",
@@ -904,6 +982,41 @@
             }
           }
         ]
+      },
+      {
+        "kind": "pdaNode",
+        "name": "devFeeTokenAccount",
+        "docs": [
+          "The dev fee token account for an unwrapped mint: the associated token",
+          "account of the dev fee authority under the unwrapped token program."
+        ],
+        "programId": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+        "seeds": [
+          {
+            "kind": "constantPdaSeedNode",
+            "type": {
+              "kind": "publicKeyTypeNode"
+            },
+            "value": {
+              "kind": "publicKeyValueNode",
+              "publicKey": "331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth"
+            }
+          },
+          {
+            "kind": "variablePdaSeedNode",
+            "name": "unwrappedTokenProgram",
+            "type": {
+              "kind": "publicKeyTypeNode"
+            }
+          },
+          {
+            "kind": "variablePdaSeedNode",
+            "name": "unwrappedMint",
+            "type": {
+              "kind": "publicKeyTypeNode"
+            }
+          }
+        ]
       }
     ],
     "events": [],
@@ -1003,6 +1116,12 @@
         "name": "noSyncingToToken2022",
         "code": 15,
         "message": "Instruction can only be used with spl-token wrapped mints"
+      },
+      {
+        "kind": "errorNode",
+        "name": "devFeeAccountMismatch",
+        "code": 16,
+        "message": "Dev fee token account address does not match expected ATA"
       }
     ],
     "constants": []

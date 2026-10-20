@@ -86,11 +86,13 @@ fn test_incorrect_escrow_owner() {
 }
 
 fn assert_wrap_result(starting_amount: u64, wrap_amount: u64, wrap_result: &WrapResult) {
+    // 0.1 bps dev fee is split off before anything reaches the escrow
+    let net_wrap_amount = wrap_amount - wrap_amount / 100_000;
     // Verify the unwrapped tokens were transferred to escrow
     let escrow_token =
         PodStateWithExtensions::<PodAccount>::unpack(&wrap_result.unwrapped_escrow.account.data)
             .unwrap();
-    assert_eq!(u64::from(escrow_token.base.amount), wrap_amount);
+    assert_eq!(u64::from(escrow_token.base.amount), net_wrap_amount);
 
     // Verify the source account was debited
     let unwrapped_token =
@@ -105,14 +107,14 @@ fn assert_wrap_result(starting_amount: u64, wrap_amount: u64, wrap_result: &Wrap
     .unwrap();
     assert_eq!(
         recipient_token.base.amount,
-        starting_amount.checked_add(wrap_amount).unwrap().into()
+        starting_amount.checked_add(net_wrap_amount).unwrap().into()
     );
     assert_eq!(recipient_token.base.mint, wrap_result.wrapped_mint.key);
 
     // Verify wrapped mint supply increased
     let mint =
         PodStateWithExtensions::<PodMint>::unpack(&wrap_result.wrapped_mint.account.data).unwrap();
-    assert_eq!(u64::from(mint.base.supply), wrap_amount);
+    assert_eq!(u64::from(mint.base.supply), net_wrap_amount);
 }
 
 #[test]
@@ -378,10 +380,14 @@ fn wrap_with_transfer_fee() {
         .get_extension::<TransferFeeConfig>()
         .unwrap();
 
+    // 0.1 bps dev fee is split off first; the mint's transfer fee applies to
+    // the escrow leg
+    let dev_fee = wrap_amount / 100_000;
+    let escrow_leg = wrap_amount.checked_sub(dev_fee).unwrap();
     let fee = transfer_fee_config
-        .calculate_epoch_fee(0, wrap_amount)
+        .calculate_epoch_fee(0, escrow_leg)
         .unwrap();
-    let net_transfer_to_escrow = wrap_amount.checked_sub(fee).unwrap();
+    let net_transfer_to_escrow = escrow_leg.checked_sub(fee).unwrap();
 
     // Recipient of wrapped tokens receives the net amount
     let recipient_wrapped_token_state = PodStateWithExtensions::<PodAccount>::unpack(
@@ -467,4 +473,51 @@ fn test_wrap_mints_at_supply_per_escrow_rate() {
     )
     .unwrap();
     assert_eq!(u64::from(recipient.base.amount), 499);
+}
+
+#[test]
+fn test_wrap_takes_dev_fee() {
+    let wrap_amount = 1_000_000;
+    let wrap_result = WrapBuilder::default()
+        .wrap_amount(wrap_amount)
+        .check(Check::success())
+        .execute();
+
+    // 0.1 bps = 1 / 100_000, rounded down
+    let dev_fee = wrap_amount / 100_000;
+    assert_eq!(dev_fee, 10);
+
+    let escrow =
+        PodStateWithExtensions::<PodAccount>::unpack(&wrap_result.unwrapped_escrow.account.data)
+            .unwrap();
+    assert_eq!(u64::from(escrow.base.amount), wrap_amount - dev_fee);
+
+    let dev = PodStateWithExtensions::<PodAccount>::unpack(&wrap_result.dev_fee_token.account.data)
+        .unwrap();
+    assert_eq!(u64::from(dev.base.amount), dev_fee);
+
+    let recipient = PodStateWithExtensions::<PodAccount>::unpack(
+        &wrap_result.recipient_wrapped_token.account.data,
+    )
+    .unwrap();
+    assert_eq!(u64::from(recipient.base.amount), wrap_amount - dev_fee);
+}
+
+#[test]
+fn test_wrap_below_fee_threshold_pays_nothing() {
+    let wrap_result = WrapBuilder::default()
+        .wrap_amount(99_999)
+        .check(Check::success())
+        .execute();
+    let dev = PodStateWithExtensions::<PodAccount>::unpack(&wrap_result.dev_fee_token.account.data)
+        .unwrap();
+    assert_eq!(u64::from(dev.base.amount), 0);
+}
+
+#[test]
+fn test_incorrect_dev_fee_address() {
+    WrapBuilder::default()
+        .dev_fee_addr(Pubkey::new_unique())
+        .check(Check::err(TokenWrapError::DevFeeAccountMismatch.into()))
+        .execute();
 }

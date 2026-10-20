@@ -30,7 +30,7 @@ import {
     TransactionWithBlockhashLifetime,
     TransactionWithinSizeLimit,
 } from '@solana/kit';
-import { findWrappedMintAuthorityPda, findWrappedMintPda } from './generated';
+import { findWrappedMintAuthorityPda, findWrappedMintPda, TOKEN_WRAP_PROGRAM_ADDRESS } from './generated';
 
 function getInitializeTokenFn(tokenProgram: Address): (input: InitializeAccountInput) => Instruction {
     if (tokenProgram === TOKEN_PROGRAM_ADDRESS) return initializeToken;
@@ -81,6 +81,7 @@ export interface CreateEscrowAccountArgs {
     payer: KeyPairSigner;
     unwrappedMint: Address;
     wrappedTokenProgram: Address;
+    programAddress?: Address; // Defaults to TOKEN_WRAP_PROGRAM_ADDRESS (the fork on mainnet-beta)
 }
 
 export type CreateEscrowAccountResult =
@@ -96,9 +97,10 @@ export async function createEscrowAccount({
     payer,
     unwrappedMint,
     wrappedTokenProgram,
+    programAddress = TOKEN_WRAP_PROGRAM_ADDRESS,
 }: CreateEscrowAccountArgs): Promise<CreateEscrowAccountResult> {
-    const [wrappedMint] = await findWrappedMintPda({ unwrappedMint, wrappedTokenProgram });
-    const [wrappedMintAuthority] = await findWrappedMintAuthorityPda({ wrappedMint });
+    const [wrappedMint] = await findWrappedMintPda({ unwrappedMint, wrappedTokenProgram }, { programAddress });
+    const [wrappedMintAuthority] = await findWrappedMintAuthorityPda({ wrappedMint }, { programAddress });
     const unwrappedTokenProgram = await getOwnerFromAccount(rpc, unwrappedMint);
 
     const [escrowAta] = await findAssociatedTokenPda({

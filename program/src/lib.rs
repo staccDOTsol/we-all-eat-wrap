@@ -16,9 +16,27 @@ use {
     spl_associated_token_account_interface::address::get_associated_token_address_with_program_id,
 };
 
-solana_pubkey::declare_id!("TwRapQCDhWkZRrDaHfZGuHxkZ91gHDRkyuzNqeU5MgR");
+solana_pubkey::declare_id!("4Rp8SZWMPgCuhTKpKSDMzrSejjQpmQBN9DZgPdsp8i6X");
 
 const WRAPPED_MINT_SEED: &[u8] = br"mint";
+
+/// Dev fee numerator: 0.1 basis points (1 / 100_000) of every wrap input and
+/// unwrap payout
+pub const DEV_FEE_NUMERATOR: u128 = 1;
+/// Dev fee denominator
+pub const DEV_FEE_DENOMINATOR: u128 = 100_000;
+/// Authority that owns the dev fee token accounts (331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth)
+pub const DEV_FEE_AUTHORITY: Pubkey = Pubkey::new_from_array([30, 59, 106, 203, 235, 210, 240, 216, 31, 134, 50, 7, 242, 161, 142, 82, 211, 48, 103, 55, 107, 156, 6, 129, 218, 81, 113, 28, 243, 202, 236, 46]);
+
+/// Derive the dev fee token account: the `ATA` of [`DEV_FEE_AUTHORITY`] for the
+/// unwrapped mint under the unwrapped token program.
+pub fn get_dev_fee_address(unwrapped_mint: &Pubkey, unwrapped_token_program_id: &Pubkey) -> Pubkey {
+    get_associated_token_address_with_program_id(
+        &DEV_FEE_AUTHORITY,
+        unwrapped_mint,
+        unwrapped_token_program_id,
+    )
+}
 
 pub(crate) fn get_wrapped_mint_address_with_seed(
     unwrapped_mint: &Pubkey,

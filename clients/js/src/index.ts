@@ -1,5 +1,15 @@
 export * from './generated';
 
+export {
+    UPSTREAM_TOKEN_WRAP_PROGRAM_ADDRESS,
+    DEV_FEE_AUTHORITY,
+    DEV_FEE_NUMERATOR,
+    DEV_FEE_DENOMINATOR,
+    calculateDevFee,
+    createDevFeeTokenAccount,
+    type CreateDevFeeTokenAccountArgs,
+    type CreateDevFeeTokenAccountResult,
+} from './dev-fee';
 export { createMint, type CreateMintArgs, type CreateMintResult } from './create-mint';
 export {
     singleSignerWrap,

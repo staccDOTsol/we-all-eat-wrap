@@ -9,7 +9,13 @@ import {
 } from '@solana/kit';
 import { getMintSize, TOKEN_2022_PROGRAM_ADDRESS, extension } from '@solana-program/token-2022';
 import { getTransferSolInstruction } from '@solana-program/system';
-import { findBackpointerPda, findWrappedMintPda, getBackpointerSize, getCreateMintInstruction } from './generated';
+import {
+    findBackpointerPda,
+    findWrappedMintPda,
+    getBackpointerSize,
+    getCreateMintInstruction,
+    TOKEN_WRAP_PROGRAM_ADDRESS,
+} from './generated';
 
 export interface CreateMintArgs {
     rpc: Rpc<GetAccountInfoApi & GetMinimumBalanceForRentExemptionApi>;
@@ -17,6 +23,7 @@ export interface CreateMintArgs {
     wrappedTokenProgram: Address;
     payer: KeyPairSigner;
     idempotent?: boolean;
+    programAddress?: Address; // Defaults to TOKEN_WRAP_PROGRAM_ADDRESS (the fork on mainnet-beta)
 }
 
 export interface CreateMintResult {
@@ -49,12 +56,16 @@ export async function createMint({
     wrappedTokenProgram,
     payer,
     idempotent = false,
+    programAddress = TOKEN_WRAP_PROGRAM_ADDRESS,
 }: CreateMintArgs): Promise<CreateMintResult> {
-    const [wrappedMint] = await findWrappedMintPda({
-        unwrappedMint,
-        wrappedTokenProgram: wrappedTokenProgram,
-    });
-    const [backpointer] = await findBackpointerPda({ wrappedMint });
+    const [wrappedMint] = await findWrappedMintPda(
+        {
+            unwrappedMint,
+            wrappedTokenProgram: wrappedTokenProgram,
+        },
+        { programAddress },
+    );
+    const [backpointer] = await findBackpointerPda({ wrappedMint }, { programAddress });
 
     const instructions: Instruction[] = [];
 
@@ -106,13 +117,16 @@ export async function createMint({
 
     // Add create_mint instruction
     instructions.push(
-        getCreateMintInstruction({
-            wrappedMint,
-            backpointer,
-            unwrappedMint,
-            wrappedTokenProgram,
-            idempotent,
-        }),
+        getCreateMintInstruction(
+            {
+                wrappedMint,
+                backpointer,
+                unwrappedMint,
+                wrappedTokenProgram,
+                idempotent,
+            },
+            { programAddress },
+        ),
     );
 
     return {

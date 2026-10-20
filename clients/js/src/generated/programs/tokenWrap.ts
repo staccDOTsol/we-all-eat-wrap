@@ -37,8 +37,8 @@ import {
     getCreateMintInstruction,
     getSyncMetadataToSplTokenInstruction,
     getSyncMetadataToToken2022Instruction,
-    getUnwrapInstruction,
-    getWrapInstruction,
+    getUnwrapInstructionAsync,
+    getWrapInstructionAsync,
     parseCloseStuckEscrowInstruction,
     parseCreateMintInstruction,
     parseSyncMetadataToSplTokenInstruction,
@@ -55,13 +55,18 @@ import {
     type ParsedWrapInstruction,
     type SyncMetadataToSplTokenInput,
     type SyncMetadataToToken2022Input,
-    type UnwrapInput,
-    type WrapInput,
+    type UnwrapAsyncInput,
+    type WrapAsyncInput,
 } from '../instructions';
-import { findBackpointerPda, findWrappedMintAuthorityPda, findWrappedMintPda } from '../pdas';
+import {
+    findBackpointerPda,
+    findDevFeeTokenAccountPda,
+    findWrappedMintAuthorityPda,
+    findWrappedMintPda,
+} from '../pdas';
 
 export const TOKEN_WRAP_PROGRAM_ADDRESS =
-    'TwRapQCDhWkZRrDaHfZGuHxkZ91gHDRkyuzNqeU5MgR' as Address<'TwRapQCDhWkZRrDaHfZGuHxkZ91gHDRkyuzNqeU5MgR'>;
+    '4Rp8SZWMPgCuhTKpKSDMzrSejjQpmQBN9DZgPdsp8i6X' as Address<'4Rp8SZWMPgCuhTKpKSDMzrSejjQpmQBN9DZgPdsp8i6X'>;
 
 export enum TokenWrapAccount {
     Backpointer,
@@ -104,7 +109,7 @@ export function identifyTokenWrapInstruction(
     });
 }
 
-export type ParsedTokenWrapInstruction<TProgram extends string = 'TwRapQCDhWkZRrDaHfZGuHxkZ91gHDRkyuzNqeU5MgR'> =
+export type ParsedTokenWrapInstruction<TProgram extends string = '4Rp8SZWMPgCuhTKpKSDMzrSejjQpmQBN9DZgPdsp8i6X'> =
     | ({ instructionType: TokenWrapInstruction.CreateMint } & ParsedCreateMintInstruction<TProgram>)
     | ({ instructionType: TokenWrapInstruction.Wrap } & ParsedWrapInstruction<TProgram>)
     | ({ instructionType: TokenWrapInstruction.Unwrap } & ParsedUnwrapInstruction<TProgram>)
@@ -176,8 +181,8 @@ export type TokenWrapPluginAccounts = {
 
 export type TokenWrapPluginInstructions = {
     createMint: (input: CreateMintInput) => ReturnType<typeof getCreateMintInstruction> & SelfPlanAndSendFunctions;
-    wrap: (input: WrapInput) => ReturnType<typeof getWrapInstruction> & SelfPlanAndSendFunctions;
-    unwrap: (input: UnwrapInput) => ReturnType<typeof getUnwrapInstruction> & SelfPlanAndSendFunctions;
+    wrap: (input: WrapAsyncInput) => ReturnType<typeof getWrapInstructionAsync> & SelfPlanAndSendFunctions;
+    unwrap: (input: UnwrapAsyncInput) => ReturnType<typeof getUnwrapInstructionAsync> & SelfPlanAndSendFunctions;
     closeStuckEscrow: (
         input: CloseStuckEscrowInput,
     ) => ReturnType<typeof getCloseStuckEscrowInstruction> & SelfPlanAndSendFunctions;
@@ -193,6 +198,7 @@ export type TokenWrapPluginPdas = {
     backpointer: typeof findBackpointerPda;
     wrappedMint: typeof findWrappedMintPda;
     wrappedMintAuthority: typeof findWrappedMintAuthorityPda;
+    devFeeTokenAccount: typeof findDevFeeTokenAccountPda;
 };
 
 export type TokenWrapPluginRequirements = ClientWithRpc<GetAccountInfoApi & GetMultipleAccountsApi> &
@@ -206,8 +212,8 @@ export function tokenWrapProgram() {
                 accounts: { backpointer: addSelfFetchFunctions(client, getBackpointerCodec()) },
                 instructions: {
                     createMint: input => addSelfPlanAndSendFunctions(client, getCreateMintInstruction(input)),
-                    wrap: input => addSelfPlanAndSendFunctions(client, getWrapInstruction(input)),
-                    unwrap: input => addSelfPlanAndSendFunctions(client, getUnwrapInstruction(input)),
+                    wrap: input => addSelfPlanAndSendFunctions(client, getWrapInstructionAsync(input)),
+                    unwrap: input => addSelfPlanAndSendFunctions(client, getUnwrapInstructionAsync(input)),
                     closeStuckEscrow: input =>
                         addSelfPlanAndSendFunctions(client, getCloseStuckEscrowInstruction(input)),
                     syncMetadataToToken2022: input =>
@@ -219,6 +225,7 @@ export function tokenWrapProgram() {
                     backpointer: findBackpointerPda,
                     wrappedMint: findWrappedMintPda,
                     wrappedMintAuthority: findWrappedMintAuthorityPda,
+                    devFeeTokenAccount: findDevFeeTokenAccountPda,
                 },
                 identifyInstruction: identifyTokenWrapInstruction,
                 parseInstruction: parseTokenWrapInstruction,

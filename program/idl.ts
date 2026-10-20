@@ -1,8 +1,10 @@
 import {
   accountNode,
+  accountValueNode,
   argumentValueNode,
   booleanTypeNode,
   booleanValueNode,
+  constantPdaSeedNode,
   constantPdaSeedNodeFromString,
   createFromRoot,
   errorNode,
@@ -16,6 +18,8 @@ import {
   numberValueNode,
   pdaLinkNode,
   pdaNode,
+  pdaSeedValueNode,
+  pdaValueNode,
   programNode,
   publicKeyTypeNode,
   publicKeyValueNode,
@@ -30,11 +34,44 @@ import { SYSVAR_RENT_ADDRESS } from "@solana/sysvars";
 
 // Note: this is temporary until Codama macros are available: https://github.com/codama-idl/codama-rs
 
+// Fork of solana-program/token-wrap deployed on mainnet-beta with a 0.1 bps dev
+// fee on `Wrap` and `Unwrap`. The upstream program id
+// `TwRapQCDhWkZRrDaHfZGuHxkZ91gHDRkyuzNqeU5MgR` stays reachable through the
+// `programAddress` config of every generated builder and PDA helper.
+const TOKEN_WRAP_PROGRAM_ADDRESS = "4Rp8SZWMPgCuhTKpKSDMzrSejjQpmQBN9DZgPdsp8i6X";
+
+// Owner of the dev fee token accounts (`DEV_FEE_AUTHORITY` in program/src/lib.rs).
+const DEV_FEE_AUTHORITY = "331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth";
+
+const ASSOCIATED_TOKEN_PROGRAM_ADDRESS =
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+
+// Account 8 of `Wrap` and `Unwrap`: the dev fee ATA for the unwrapped mint,
+// derived from the two accounts that are already in the instruction.
+const devFeeTokenAccountNode = () =>
+  instructionAccountNode({
+    name: "devFeeTokenAccount",
+    docs: [
+      "The dev fee token account, receives 0.1 bps of the unwrapped-side amount.",
+      "Address must be ATA: get_dev_fee_address(unwrapped_mint, unwrapped_token_program),",
+      "i.e. the ATA of the dev fee authority for the unwrapped mint under the unwrapped token program.",
+    ],
+    isSigner: false,
+    isWritable: true,
+    defaultValue: pdaValueNode("devFeeTokenAccount", [
+      pdaSeedValueNode(
+        "unwrappedTokenProgram",
+        accountValueNode("unwrappedTokenProgram"),
+      ),
+      pdaSeedValueNode("unwrappedMint", accountValueNode("unwrappedMint")),
+    ]),
+  });
+
 const codama = createFromRoot(
   rootNode(
     programNode({
       name: "tokenWrap",
-      publicKey: "TwRapQCDhWkZRrDaHfZGuHxkZ91gHDRkyuzNqeU5MgR",
+      publicKey: TOKEN_WRAP_PROGRAM_ADDRESS,
       version: "0.1.0",
       accounts: [
         accountNode({
@@ -120,8 +157,10 @@ const codama = createFromRoot(
         instructionNode({
           name: "wrap",
           docs: [
-            "Move a user's unwrapped tokens into an escrow account and mint the same",
-            "number of wrapped tokens into the provided account.",
+            "Move a user's unwrapped tokens into an escrow account and mint wrapped",
+            "tokens into the provided account at the escrow / supply rate.",
+            "A dev fee of 0.1 bps of the amount is sent to the dev fee token account",
+            "instead of the escrow.",
           ],
           accounts: [
             instructionAccountNode({
@@ -181,6 +220,7 @@ const codama = createFromRoot(
               isSigner: false,
               isWritable: true,
             }),
+            devFeeTokenAccountNode(),
             instructionAccountNode({
               name: "transferAuthority",
               docs: "The authority to transfer the unwrapped tokens.",
@@ -212,7 +252,11 @@ const codama = createFromRoot(
         }),
         instructionNode({
           name: "unwrap",
-          docs: "Burns wrapped tokens and releases unwrapped tokens from the escrow account.",
+          docs: [
+            "Burns wrapped tokens and releases unwrapped tokens from the escrow account",
+            "at the escrow / supply rate. A dev fee of 0.1 bps of the payout is sent",
+            "to the dev fee token account instead of the recipient.",
+          ],
           accounts: [
             instructionAccountNode({
               name: "unwrappedEscrow",
@@ -271,6 +315,7 @@ const codama = createFromRoot(
               isSigner: false,
               isWritable: true,
             }),
+            devFeeTokenAccountNode(),
             instructionAccountNode({
               name: "transferAuthority",
               docs: "The authority to burn the wrapped tokens.",
@@ -567,6 +612,22 @@ const codama = createFromRoot(
             variablePdaSeedNode("wrappedMint", publicKeyTypeNode()),
           ],
         }),
+        pdaNode({
+          name: "devFeeTokenAccount",
+          docs: [
+            "The dev fee token account for an unwrapped mint: the associated token",
+            "account of the dev fee authority under the unwrapped token program.",
+          ],
+          programId: ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
+          seeds: [
+            constantPdaSeedNode(
+              publicKeyTypeNode(),
+              publicKeyValueNode(DEV_FEE_AUTHORITY),
+            ),
+            variablePdaSeedNode("unwrappedTokenProgram", publicKeyTypeNode()),
+            variablePdaSeedNode("unwrappedMint", publicKeyTypeNode()),
+          ],
+        }),
       ],
       errors: [
         errorNode({
@@ -653,6 +714,11 @@ const codama = createFromRoot(
           name: "NoSyncingToToken2022",
           code: 15,
           message: "Instruction can only be used with spl-token wrapped mints",
+        }),
+        errorNode({
+          name: "DevFeeAccountMismatch",
+          code: 16,
+          message: "Dev fee token account address does not match expected ATA",
         }),
       ],
     }),

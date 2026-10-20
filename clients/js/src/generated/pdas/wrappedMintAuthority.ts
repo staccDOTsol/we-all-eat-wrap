@@ -23,7 +23,7 @@ export async function findWrappedMintAuthorityPda(
     config: { programAddress?: Address | undefined } = {},
 ): Promise<ProgramDerivedAddress> {
     const {
-        programAddress = 'TwRapQCDhWkZRrDaHfZGuHxkZ91gHDRkyuzNqeU5MgR' as Address<'TwRapQCDhWkZRrDaHfZGuHxkZ91gHDRkyuzNqeU5MgR'>,
+        programAddress = '4Rp8SZWMPgCuhTKpKSDMzrSejjQpmQBN9DZgPdsp8i6X' as Address<'4Rp8SZWMPgCuhTKpKSDMzrSejjQpmQBN9DZgPdsp8i6X'>,
     } = config;
     return await getProgramDerivedAddress({
         programAddress,

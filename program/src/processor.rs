@@ -3,7 +3,7 @@
 use {
     crate::{
         error::TokenWrapError,
-        get_canonical_pointer_address_signer_seeds, get_canonical_pointer_address_with_seed,
+        get_canonical_pointer_address_signer_seeds, get_dev_fee_address, get_canonical_pointer_address_with_seed,
         get_wrapped_mint_address, get_wrapped_mint_address_with_seed, get_wrapped_mint_authority,
         get_wrapped_mint_authority_signer_seeds, get_wrapped_mint_authority_with_seed,
         get_wrapped_mint_backpointer_address_signer_seeds,
@@ -15,6 +15,7 @@ use {
             default_token_2022::DefaultToken2022Customizer, interface::MintCustomizer,
         },
         state::{Backpointer, CanonicalDeploymentPointer},
+        DEV_FEE_DENOMINATOR, DEV_FEE_NUMERATOR,
     },
     mpl_token_metadata::{
         accounts::Metadata as MetaplexMetadata,
@@ -226,6 +227,16 @@ fn convert(amount: u64, numerator: u128, denominator: u128) -> Result<u64, Progr
         .ok_or(ProgramError::ArithmeticOverflow)
 }
 
+/// Dev fee on `amount` at `DEV_FEE_NUMERATOR / DEV_FEE_DENOMINATOR`, rounding
+/// down, so small amounts pay nothing
+fn dev_fee(amount: u64) -> Result<u64, ProgramError> {
+    u128::from(amount)
+        .checked_mul(DEV_FEE_NUMERATOR)
+        .and_then(|product| product.checked_div(DEV_FEE_DENOMINATOR))
+        .and_then(|fee| u64::try_from(fee).ok())
+        .ok_or(ProgramError::ArithmeticOverflow)
+}
+
 /// Processes [`Wrap`](enum.TokenWrapInstruction.html) instruction.
 pub fn process_wrap(accounts: &[AccountInfo], amount: u64) -> ProgramResult {
     if amount == 0 {
@@ -242,6 +253,7 @@ pub fn process_wrap(accounts: &[AccountInfo], amount: u64) -> ProgramResult {
     let unwrapped_token_account = next_account_info(account_info_iter)?;
     let unwrapped_mint = next_account_info(account_info_iter)?;
     let unwrapped_escrow = next_account_info(account_info_iter)?;
+    let dev_fee_account = next_account_info(account_info_iter)?;
     let transfer_authority = next_account_info(account_info_iter)?;
 
     // Validate accounts
@@ -275,6 +287,18 @@ pub fn process_wrap(accounts: &[AccountInfo], amount: u64) -> ProgramResult {
         }
     }
 
+    if *dev_fee_account.key
+        != get_dev_fee_address(unwrapped_mint.key, unwrapped_token_program.key)
+    {
+        Err(TokenWrapError::DevFeeAccountMismatch)?
+    }
+
+    // Split off the dev fee; the remainder is what backs the wrapped tokens
+    let dev_fee_amount = dev_fee(amount)?;
+    let escrow_amount = amount
+        .checked_sub(dev_fee_amount)
+        .ok_or(ProgramError::ArithmeticOverflow)?;
+
     // Transfer unwrapped tokens from user to escrow
 
     let unwrapped_mint_data = unwrapped_mint.try_borrow_data()?;
@@ -285,9 +309,9 @@ pub fn process_wrap(accounts: &[AccountInfo], amount: u64) -> ProgramResult {
     let fee = unwrapped_mint_state
         .get_extension::<TransferFeeConfig>()
         .ok()
-        .and_then(|cfg| cfg.calculate_epoch_fee(clock, amount))
+        .and_then(|cfg| cfg.calculate_epoch_fee(clock, escrow_amount))
         .unwrap_or(0);
-    let net_amount = amount
+    let net_amount = escrow_amount
         .checked_sub(fee)
         .ok_or(ProgramError::ArithmeticOverflow)?;
     let net_amount = match reserve_and_supply(unwrapped_escrow, wrapped_mint)? {
@@ -303,8 +327,8 @@ pub fn process_wrap(accounts: &[AccountInfo], amount: u64) -> ProgramResult {
             unwrapped_mint.clone(),
             unwrapped_escrow.clone(),
             transfer_authority.clone(),
-            &accounts[9..],
-            amount,
+            &accounts[10..],
+            escrow_amount,
             unwrapped_mint_state.base.decimals,
             fee,
             &[],
@@ -316,11 +340,46 @@ pub fn process_wrap(accounts: &[AccountInfo], amount: u64) -> ProgramResult {
             unwrapped_mint.clone(),
             unwrapped_escrow.clone(),
             transfer_authority.clone(),
-            &accounts[9..],
-            amount,
+            &accounts[10..],
+            escrow_amount,
             unwrapped_mint_state.base.decimals,
             &[],
         )?;
+    }
+
+    // Dev fee leg: user -> dev fee token account
+    if dev_fee_amount > 0 {
+        if unwrapped_token_program.key == &spl_token_2022_interface::id() {
+            let dev_leg_fee = unwrapped_mint_state
+                .get_extension::<TransferFeeConfig>()
+                .ok()
+                .and_then(|cfg| cfg.calculate_epoch_fee(clock, dev_fee_amount))
+                .unwrap_or(0);
+            invoke_transfer_checked_with_fee(
+                unwrapped_token_program.key,
+                unwrapped_token_account.clone(),
+                unwrapped_mint.clone(),
+                dev_fee_account.clone(),
+                transfer_authority.clone(),
+                &accounts[10..],
+                dev_fee_amount,
+                unwrapped_mint_state.base.decimals,
+                dev_leg_fee,
+                &[],
+            )?;
+        } else {
+            invoke_transfer_checked(
+                unwrapped_token_program.key,
+                unwrapped_token_account.clone(),
+                unwrapped_mint.clone(),
+                dev_fee_account.clone(),
+                transfer_authority.clone(),
+                &accounts[10..],
+                dev_fee_amount,
+                unwrapped_mint_state.base.decimals,
+                &[],
+            )?;
+        }
     }
 
     // Mint wrapped tokens to recipient
@@ -363,6 +422,7 @@ pub fn process_unwrap(accounts: &[AccountInfo], amount: u64) -> ProgramResult {
     let unwrapped_token_program = next_account_info(account_info_iter)?;
     let wrapped_token_account = next_account_info(account_info_iter)?;
     let wrapped_mint = next_account_info(account_info_iter)?;
+    let dev_fee_account = next_account_info(account_info_iter)?;
     let transfer_authority = next_account_info(account_info_iter)?;
     let additional_accounts = account_info_iter.as_slice();
 
@@ -388,8 +448,18 @@ pub fn process_unwrap(accounts: &[AccountInfo], amount: u64) -> ProgramResult {
         Err(TokenWrapError::EscrowMismatch)?
     }
 
+    if *dev_fee_account.key
+        != get_dev_fee_address(unwrapped_mint.key, unwrapped_token_program.key)
+    {
+        Err(TokenWrapError::DevFeeAccountMismatch)?
+    }
+
     let (reserve, supply) = reserve_and_supply(unwrapped_escrow, wrapped_mint)?;
     let unwrapped_amount = convert(amount, reserve, supply)?;
+    let dev_fee_amount = dev_fee(unwrapped_amount)?;
+    let recipient_amount = unwrapped_amount
+        .checked_sub(dev_fee_amount)
+        .ok_or(ProgramError::ArithmeticOverflow)?;
 
     // Burn wrapped tokens
 
@@ -424,10 +494,25 @@ pub fn process_unwrap(accounts: &[AccountInfo], amount: u64) -> ProgramResult {
         recipient_unwrapped_token.clone(),
         wrapped_mint_authority.clone(),
         additional_accounts,
-        unwrapped_amount,
+        recipient_amount,
         unwrapped_mint_state.base.decimals,
         &[&signer_seeds],
     )?;
+
+    // Dev fee leg: escrow -> dev fee token account
+    if dev_fee_amount > 0 {
+        invoke_transfer_checked(
+            unwrapped_token_program.key,
+            unwrapped_escrow.clone(),
+            unwrapped_mint.clone(),
+            dev_fee_account.clone(),
+            wrapped_mint_authority.clone(),
+            additional_accounts,
+            dev_fee_amount,
+            unwrapped_mint_state.base.decimals,
+            &[&signer_seeds],
+        )?;
+    }
 
     Ok(())
 }

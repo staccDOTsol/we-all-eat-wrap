@@ -131,8 +131,9 @@ fn assert_unwrap_result(
     .unwrap();
     assert_eq!(
         u64::from(recipient_token.base.amount),
+        // 0.1 bps dev fee comes out of the payout
         recipient_starting_amount
-            .checked_add(unwrap_amount)
+            .checked_add(unwrap_amount - unwrap_amount / 100_000)
             .unwrap()
     );
 }
@@ -423,8 +424,12 @@ fn unwrap_with_transfer_fee() {
 
     let mint = PodStateWithExtensions::<PodMint>::unpack(&unwrapped_mint.account.data).unwrap();
     let transfer_fee_cfg = mint.get_extension::<TransferFeeConfig>().unwrap();
+    // 0.1 bps dev fee comes off the payout first; the mint's transfer fee then
+    // applies to the recipient leg
+    let dev_fee = unwrap_amount / 100_000;
+    let recipient_leg = unwrap_amount - dev_fee;
     let transfer_fee = transfer_fee_cfg
-        .calculate_epoch_fee(0, unwrap_amount)
+        .calculate_epoch_fee(0, recipient_leg)
         .unwrap();
 
     let result = UnwrapBuilder::default()
@@ -450,7 +455,7 @@ fn unwrap_with_transfer_fee() {
     .unwrap();
     assert_eq!(
         u64::from(recipient.base.amount),
-        unwrap_amount - transfer_fee
+        recipient_leg - transfer_fee
     );
 
     // Recipient withheld amount bumped higher
@@ -528,4 +533,43 @@ fn test_unwrap_pays_at_escrow_per_supply_rate() {
     )
     .unwrap();
     assert_eq!(u64::from(recipient.base.amount), 750);
+}
+
+#[test]
+fn test_unwrap_takes_dev_fee() {
+    let amount = 1_000_000;
+    let unwrap_result = UnwrapBuilder::default()
+        .wrapped_token_starting_amount(amount)
+        .escrow_starting_amount(amount)
+        .recipient_starting_amount(0)
+        .unwrap_amount(amount)
+        .check(Check::success())
+        .execute();
+
+    let dev_fee = amount / 100_000;
+    assert_eq!(dev_fee, 10);
+
+    let recipient = PodStateWithExtensions::<PodAccount>::unpack(
+        &unwrap_result.recipient_unwrapped_token.account.data,
+    )
+    .unwrap();
+    assert_eq!(u64::from(recipient.base.amount), amount - dev_fee);
+
+    let dev =
+        PodStateWithExtensions::<PodAccount>::unpack(&unwrap_result.dev_fee_token.account.data)
+            .unwrap();
+    assert_eq!(u64::from(dev.base.amount), dev_fee);
+
+    let escrow =
+        PodStateWithExtensions::<PodAccount>::unpack(&unwrap_result.unwrapped_escrow.account.data)
+            .unwrap();
+    assert_eq!(u64::from(escrow.base.amount), 0);
+}
+
+#[test]
+fn test_incorrect_dev_fee_address() {
+    UnwrapBuilder::default()
+        .dev_fee_addr(Pubkey::new_unique())
+        .check(Check::err(TokenWrapError::DevFeeAccountMismatch.into()))
+        .execute();
 }

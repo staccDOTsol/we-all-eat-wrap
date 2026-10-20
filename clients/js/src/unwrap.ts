@@ -16,7 +16,14 @@ import {
     TransactionMessageWithFeePayerSigner,
     TransactionSigner,
 } from '@solana/kit';
-import { findWrappedMintAuthorityPda, getUnwrapInstruction, UnwrapInput } from './generated';
+import { createDevFeeTokenAccount } from './dev-fee';
+import {
+    findDevFeeTokenAccountPda,
+    findWrappedMintAuthorityPda,
+    getUnwrapInstruction,
+    TOKEN_WRAP_PROGRAM_ADDRESS,
+    UnwrapInput,
+} from './generated';
 import { getMintFromTokenAccount, getOwnerFromAccount } from './utilities';
 
 export interface SingleSignerUnwrapArgs {
@@ -30,6 +37,7 @@ export interface SingleSignerUnwrapArgs {
     unwrappedMint?: Address; // Will derive from unwrappedEscrow if not provided
     wrappedTokenProgram?: Address; // Will derive from wrappedTokenAccount if not provided
     unwrappedTokenProgram?: Address; // Will derive from unwrappedEscrow if not provided
+    programAddress?: Address; // Defaults to TOKEN_WRAP_PROGRAM_ADDRESS (the fork on mainnet-beta)
 }
 
 async function resolveUnwrapAddrs({
@@ -41,6 +49,7 @@ async function resolveUnwrapAddrs({
     inputTransferAuthority,
     inputWrappedTokenProgram,
     inputUnwrappedTokenProgram,
+    programAddress,
 }: {
     rpc: Rpc<GetAccountInfoApi>;
     payer: TransactionSigner;
@@ -50,6 +59,7 @@ async function resolveUnwrapAddrs({
     inputTransferAuthority?: Address | TransactionSigner;
     inputWrappedTokenProgram?: Address;
     inputUnwrappedTokenProgram?: Address;
+    programAddress: Address;
 }) {
     const wrappedTokenProgram = inputWrappedTokenProgram ?? (await getOwnerFromAccount(rpc, wrappedTokenAccount));
     const unwrappedTokenProgram =
@@ -63,7 +73,8 @@ async function resolveUnwrapAddrs({
     }
     const wrappedMint = getTokenDecoder().decode(wrappedAccountInfo.data).mint;
 
-    const [wrappedMintAuthority] = await findWrappedMintAuthorityPda({ wrappedMint });
+    const [wrappedMintAuthority] = await findWrappedMintAuthorityPda({ wrappedMint }, { programAddress });
+    const [devFeeTokenAccount] = await findDevFeeTokenAccountPda({ unwrappedMint, unwrappedTokenProgram });
 
     // Default transfer authority to payer if not provided
     const transferAuthority = inputTransferAuthority ?? payer;
@@ -72,6 +83,7 @@ async function resolveUnwrapAddrs({
         unwrappedMint,
         wrappedMint,
         wrappedMintAuthority,
+        devFeeTokenAccount,
         transferAuthority,
         wrappedTokenProgram,
         unwrappedTokenProgram,
@@ -89,6 +101,10 @@ interface UnwrapTxBuilderArgs {
     wrappedTokenProgram: Address;
     transferAuthority: Address | TransactionSigner;
     multiSigners?: TransactionSigner[];
+    /** Account 8 of `Unwrap`. Derived from `unwrappedMint` and `unwrappedTokenProgram` if not provided. */
+    devFeeTokenAccount?: Address;
+    /** Token wrap program to target. Defaults to the fork on mainnet-beta (`TOKEN_WRAP_PROGRAM_ADDRESS`). */
+    programAddress?: Address;
 }
 
 async function buildUnwrapTransaction({
@@ -102,12 +118,16 @@ async function buildUnwrapTransaction({
     transferAuthority,
     amount,
     multiSigners = [],
+    devFeeTokenAccount: inputDevFeeTokenAccount,
+    programAddress = TOKEN_WRAP_PROGRAM_ADDRESS,
 }: UnwrapTxBuilderArgs): Promise<Instruction> {
     const [unwrappedEscrow] = await findAssociatedTokenPda({
         owner: wrappedMintAuthority,
         mint: unwrappedMint,
         tokenProgram: unwrappedTokenProgram,
     });
+    const devFeeTokenAccount =
+        inputDevFeeTokenAccount ?? (await findDevFeeTokenAccountPda({ unwrappedMint, unwrappedTokenProgram }))[0];
 
     const unwrapInstructionInput: UnwrapInput = {
         unwrappedEscrow,
@@ -118,22 +138,25 @@ async function buildUnwrapTransaction({
         unwrappedTokenProgram,
         wrappedTokenAccount,
         wrappedMint,
+        devFeeTokenAccount,
         transferAuthority,
         amount: BigInt(amount),
         multiSigners,
     };
 
-    return getUnwrapInstruction(unwrapInstructionInput);
+    return getUnwrapInstruction(unwrapInstructionInput, { programAddress });
 }
 
 export interface SingleSignerUnwrapResult {
+    /** Idempotent dev fee token account creation followed by the `Unwrap` instruction. */
     ixs: Instruction[];
     recipientUnwrappedToken: Address;
+    devFeeTokenAccount: Address;
     amount: bigint;
 }
 
 /**
- * Creates, signs (single signer or default authority), and sends an unwrap transaction.
+ * Builds the instructions for an unwrap by a single signer (or the default authority).
  * Derives necessary PDAs and default accounts if not provided.
  */
 export async function singleSignerUnwrap({
@@ -146,10 +169,12 @@ export async function singleSignerUnwrap({
     unwrappedMint: inputUnwrappedMint,
     wrappedTokenProgram: inputWrappedTokenProgram,
     unwrappedTokenProgram: inputUnwrappedTokenProgram,
+    programAddress = TOKEN_WRAP_PROGRAM_ADDRESS,
 }: SingleSignerUnwrapArgs): Promise<SingleSignerUnwrapResult> {
     const {
         wrappedMint,
         wrappedMintAuthority,
+        devFeeTokenAccount,
         transferAuthority,
         unwrappedTokenProgram,
         unwrappedMint,
@@ -163,6 +188,14 @@ export async function singleSignerUnwrap({
         inputTransferAuthority,
         inputWrappedTokenProgram,
         inputUnwrappedTokenProgram,
+        programAddress,
+    });
+
+    const { ixs: createDevFeeIxs } = await createDevFeeTokenAccount({
+        payer,
+        unwrappedMint,
+        unwrappedTokenProgram,
+        devFeeTokenAccount,
     });
 
     const ix = await buildUnwrapTransaction({
@@ -175,12 +208,15 @@ export async function singleSignerUnwrap({
         wrappedMint,
         transferAuthority,
         amount,
+        devFeeTokenAccount,
+        programAddress,
     });
 
     return {
         recipientUnwrappedToken,
+        devFeeTokenAccount,
         amount: BigInt(amount),
-        ixs: [ix],
+        ixs: [...createDevFeeIxs, ix],
     };
 }
 
@@ -193,16 +229,23 @@ export interface MultiSignerUnWrapTxBuilderArgs extends UnwrapTxBuilderArgs {
     multiSigners: TransactionSigner[];
 }
 
-// Used to collect signatures
+// Used to collect signatures. The message holds two instructions: the idempotent creation of the
+// dev fee token account (paid by `payer`) and the `Unwrap` itself.
 export async function multisigOfflineSignUnwrap(
     args: MultiSignerUnWrapTxBuilderArgs,
 ): Promise<TransactionMessage & TransactionMessageWithBlockhashLifetime & TransactionMessageWithFeePayerSigner> {
+    const { ixs: createDevFeeIxs } = await createDevFeeTokenAccount({
+        payer: args.payer,
+        unwrappedMint: args.unwrappedMint,
+        unwrappedTokenProgram: args.unwrappedTokenProgram,
+        devFeeTokenAccount: args.devFeeTokenAccount,
+    });
     const unwrapIx = await buildUnwrapTransaction(args);
 
     return pipe(
         createTransactionMessage({ version: 0 }),
         tx => setTransactionMessageFeePayerSigner(args.payer, tx),
         tx => setTransactionMessageLifetimeUsingBlockhash(args.blockhash, tx),
-        tx => appendTransactionMessageInstructions([unwrapIx], tx),
+        tx => appendTransactionMessageInstructions([...createDevFeeIxs, unwrapIx], tx),
     );
 }

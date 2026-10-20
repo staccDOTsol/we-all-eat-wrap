@@ -67,6 +67,11 @@ pub enum TokenWrapError {
     /// Instruction can only be used with spl-token wrapped mints
     #[error("Instruction can only be used with spl-token wrapped mints")]
     NoSyncingToToken2022,
+
+    // 16
+    /// Dev fee token account address does not match expected ATA
+    #[error("Dev fee token account address does not match expected ATA")]
+    DevFeeAccountMismatch,
 }
 
 impl From<TokenWrapError> for ProgramError {
@@ -102,6 +107,7 @@ impl ToStr for TokenWrapError {
             TokenWrapError::MetadataPointerMismatch => "Error: MetadataPointerMismatch",
             TokenWrapError::ExternalProgramReturnedNoData => "Error: ExternalProgramReturnedNoData",
             TokenWrapError::NoSyncingToToken2022 => "Error: NoSyncingToToken2022",
+            TokenWrapError::DevFeeAccountMismatch => "Error: DevFeeAccountMismatch",
         }
     }
 }

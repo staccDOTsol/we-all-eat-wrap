@@ -18,8 +18,8 @@ use {
         pod::PodMint,
     },
     spl_token_wrap::{
-        get_escrow_address, get_wrapped_mint_address, get_wrapped_mint_authority,
-        instruction::unwrap,
+        get_dev_fee_address, get_escrow_address, get_wrapped_mint_address,
+        get_wrapped_mint_authority, instruction::unwrap, DEV_FEE_AUTHORITY,
     },
 };
 
@@ -29,6 +29,7 @@ pub struct UnwrapBuilder<'a> {
     checks: Vec<Check<'a>>,
     wrapped_mint: Option<KeyedAccount>,
     wrapped_mint_authority: Option<Pubkey>,
+    dev_fee_addr: Option<Pubkey>,
     escrow_starting_amount: Option<u64>,
     unwrapped_escrow_owner: Option<Pubkey>,
     wrapped_token_starting_amount: Option<u64>,
@@ -50,6 +51,7 @@ impl Default for UnwrapBuilder<'_> {
             checks: vec![],
             wrapped_mint: None,
             wrapped_mint_authority: None,
+            dev_fee_addr: None,
             escrow_starting_amount: None,
             unwrapped_escrow_owner: None,
             wrapped_token_starting_amount: None,
@@ -73,6 +75,11 @@ impl<'a> UnwrapBuilder<'a> {
 
     pub fn wrapped_token_starting_amount(mut self, amount: u64) -> Self {
         self.wrapped_token_starting_amount = Some(amount);
+        self
+    }
+
+    pub fn dev_fee_addr(mut self, key: Pubkey) -> Self {
+        self.dev_fee_addr = Some(key);
         self
     }
 
@@ -258,6 +265,26 @@ impl<'a> UnwrapBuilder<'a> {
             builder.build()
         });
 
+        let dev_fee_address = self.dev_fee_addr.unwrap_or(get_dev_fee_address(
+            &unwrapped_mint.key,
+            &unwrapped_token_program.id(),
+        ));
+        let dev_fee_account = {
+            let mut builder = TokenAccountBuilder::new()
+                .token_program(unwrapped_token_program)
+                .mint(unwrapped_mint.clone())
+                .owner(DEV_FEE_AUTHORITY)
+                .amount(0)
+                .account_key(dev_fee_address);
+            if unwrapped_token_program == TokenProgram::SplToken2022 {
+                builder = builder.with_extension(ImmutableOwner);
+                if self.mint_has_transfer_fees(&unwrapped_mint) {
+                    builder = builder.with_extension(TransferFeeConfigExt);
+                }
+            }
+            builder.build()
+        };
+
         let mut instruction = unwrap(
             &spl_token_wrap::id(),
             &escrow.key,
@@ -268,6 +295,7 @@ impl<'a> UnwrapBuilder<'a> {
             &unwrapped_token_program.id(),
             &wrapped_token_account.key,
             &wrapped_mint.key,
+            &dev_fee_address,
             &transfer_authority.keyed_account.key,
             &transfer_authority.signers.iter().collect::<Vec<_>>(),
             unwrap_amount,
@@ -282,6 +310,7 @@ impl<'a> UnwrapBuilder<'a> {
             unwrapped_token_program.keyed_account(),
             wrapped_token_account.pair(),
             wrapped_mint.pair(),
+            dev_fee_account.pair(),
             transfer_authority.keyed_account.pair(),
         ];
 
@@ -324,6 +353,10 @@ impl<'a> UnwrapBuilder<'a> {
                 key: recipient.key,
                 account: result.get_account(&recipient.key).unwrap().clone(),
             },
+            dev_fee_token: KeyedAccount {
+                key: dev_fee_address,
+                account: result.get_account(&dev_fee_address).unwrap().clone(),
+            },
             extra_accounts: self
                 .extra_accounts
                 .iter()
@@ -341,5 +374,6 @@ pub struct UnwrapResult {
     pub unwrapped_escrow: KeyedAccount,
     pub wrapped_mint: KeyedAccount,
     pub recipient_unwrapped_token: KeyedAccount,
+    pub dev_fee_token: KeyedAccount,
     pub extra_accounts: Vec<KeyedAccount>,
 }

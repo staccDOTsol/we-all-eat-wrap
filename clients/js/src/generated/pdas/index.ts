@@ -7,5 +7,6 @@
  */
 
 export * from './backpointer';
+export * from './devFeeTokenAccount';
 export * from './wrappedMint';
 export * from './wrappedMintAuthority';

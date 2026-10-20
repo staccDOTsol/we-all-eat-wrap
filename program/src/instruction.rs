@@ -54,9 +54,11 @@ pub enum TokenWrapInstruction {
     /// 7. `[w]` Escrow of unwrapped tokens, address must be an `ATA`:
     ///    `get_escrow_address(unwrapped_mint, unwrapped_token_program,
     ///    wrapped_token_program)`
-    /// 8. `[s]` Transfer authority on unwrapped token account. Not required to
+    /// 8. `[w]` Dev fee token account, address must be an `ATA`:
+    ///    `get_dev_fee_address(unwrapped_mint, unwrapped_token_program)`
+    /// 9. `[s]` Transfer authority on unwrapped token account. Not required to
     ///    be a signer if it's a multisig.
-    /// 9. `..8+M` `[s]` (Optional) M multisig signers on unwrapped token
+    /// 10. `..9+M` `[s]` (Optional) M multisig signers on unwrapped token
     ///    account.
     Wrap {
         /// little-endian `u64` representing the amount to wrap
@@ -82,8 +84,10 @@ pub enum TokenWrapInstruction {
     /// 7. `[w]` Wrapped mint, address must be:
     ///    `get_wrapped_mint_address(unwrapped_mint_address,
     ///    wrapped_token_program_id)`
-    /// 8. `[s]` Transfer authority on wrapped token account
-    /// 9. `..8+M` `[s]` (Optional) M multisig signers on wrapped token account
+    /// 8. `[w]` Dev fee token account, address must be an `ATA`:
+    ///    `get_dev_fee_address(unwrapped_mint, unwrapped_token_program)`
+    /// 9. `[s]` Transfer authority on wrapped token account
+    /// 10. `..9+M` `[s]` (Optional) M multisig signers on wrapped token account
     Unwrap {
         /// little-endian `u64` representing the amount to unwrap
         amount: u64,
@@ -299,6 +303,7 @@ pub fn wrap(
     unwrapped_token_account_address: &Pubkey,
     unwrapped_mint_address: &Pubkey,
     unwrapped_escrow_address: &Pubkey,
+    dev_fee_token_account_address: &Pubkey,
     transfer_authority_address: &Pubkey,
     multisig_signer_pubkeys: &[&Pubkey],
     amount: u64,
@@ -312,6 +317,7 @@ pub fn wrap(
         AccountMeta::new(*unwrapped_token_account_address, false),
         AccountMeta::new_readonly(*unwrapped_mint_address, false),
         AccountMeta::new(*unwrapped_escrow_address, false),
+        AccountMeta::new(*dev_fee_token_account_address, false),
         AccountMeta::new_readonly(
             *transfer_authority_address,
             multisig_signer_pubkeys.is_empty(),
@@ -337,6 +343,7 @@ pub fn unwrap(
     unwrapped_token_program_id: &Pubkey,
     wrapped_token_account_address: &Pubkey,
     wrapped_mint_address: &Pubkey,
+    dev_fee_token_account_address: &Pubkey,
     transfer_authority_address: &Pubkey,
     multisig_signer_pubkeys: &[&Pubkey],
     amount: u64,
@@ -350,6 +357,7 @@ pub fn unwrap(
         AccountMeta::new_readonly(*unwrapped_token_program_id, false),
         AccountMeta::new(*wrapped_token_account_address, false),
         AccountMeta::new(*wrapped_mint_address, false),
+        AccountMeta::new(*dev_fee_token_account_address, false),
         AccountMeta::new_readonly(
             *transfer_authority_address,
             multisig_signer_pubkeys.is_empty(),

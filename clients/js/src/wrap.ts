@@ -15,7 +15,15 @@ import {
     TransactionMessageWithFeePayerSigner,
     TransactionSigner,
 } from '@solana/kit';
-import { findWrappedMintAuthorityPda, findWrappedMintPda, getWrapInstruction, WrapInput } from './generated';
+import { createDevFeeTokenAccount } from './dev-fee';
+import {
+    findDevFeeTokenAccountPda,
+    findWrappedMintAuthorityPda,
+    findWrappedMintPda,
+    getWrapInstruction,
+    TOKEN_WRAP_PROGRAM_ADDRESS,
+    WrapInput,
+} from './generated';
 import { getMintFromTokenAccount, getOwnerFromAccount } from './utilities';
 
 interface IxBuilderArgs {
@@ -29,6 +37,10 @@ interface IxBuilderArgs {
     recipientWrappedTokenAccount: Address;
     unwrappedTokenProgram: Address;
     multiSigners?: TransactionSigner[];
+    /** Account 8 of `Wrap`. Derived from `unwrappedMint` and `unwrappedTokenProgram` if not provided. */
+    devFeeTokenAccount?: Address;
+    /** Token wrap program to target. Defaults to the fork on mainnet-beta (`TOKEN_WRAP_PROGRAM_ADDRESS`). */
+    programAddress?: Address;
 }
 
 export interface MultiSignerWrapIxBuilderArgs extends IxBuilderArgs {
@@ -40,17 +52,24 @@ export interface MultiSignerWrapIxBuilderArgs extends IxBuilderArgs {
     multiSigners: TransactionSigner[];
 }
 
-// Used to collect signatures
+// Used to collect signatures. The message holds two instructions: the idempotent creation of the
+// dev fee token account (paid by `payer`) and the `Wrap` itself.
 export async function multisigOfflineSignWrap(
     args: MultiSignerWrapIxBuilderArgs,
 ): Promise<TransactionMessage & TransactionMessageWithBlockhashLifetime & TransactionMessageWithFeePayerSigner> {
+    const { ixs: createDevFeeIxs } = await createDevFeeTokenAccount({
+        payer: args.payer,
+        unwrappedMint: args.unwrappedMint,
+        unwrappedTokenProgram: args.unwrappedTokenProgram,
+        devFeeTokenAccount: args.devFeeTokenAccount,
+    });
     const wrapIx = await buildWrapIx(args);
 
     return pipe(
         createTransactionMessage({ version: 0 }),
         tx => setTransactionMessageFeePayerSigner(args.payer, tx),
         tx => setTransactionMessageLifetimeUsingBlockhash(args.blockhash, tx),
-        tx => appendTransactionMessageInstructions([wrapIx], tx),
+        tx => appendTransactionMessageInstructions([...createDevFeeIxs, wrapIx], tx),
     );
 }
 
@@ -64,12 +83,15 @@ export interface SingleSignerWrapArgs {
     unwrappedMint?: Address; // Will fetch from unwrappedTokenAccount if not provided
     recipientWrappedTokenAccount?: Address; // Defaults to payer's ATA if not provided
     unwrappedTokenProgram?: Address; // Will fetch from unwrappedTokenAccount owner if not provided
+    programAddress?: Address; // Defaults to TOKEN_WRAP_PROGRAM_ADDRESS (the fork on mainnet-beta)
 }
 
 export interface SingleSignerWrapResult {
+    /** Idempotent dev fee token account creation followed by the `Wrap` instruction. */
     ixs: Instruction[];
     recipientWrappedTokenAccount: Address;
     escrowAccount: Address;
+    devFeeTokenAccount: Address;
     amount: bigint;
 }
 
@@ -83,6 +105,7 @@ export async function singleSignerWrap({
     unwrappedMint: inputUnwrappedMint,
     recipientWrappedTokenAccount: inputRecipientTokenAccount,
     unwrappedTokenProgram: inputUnwrappedTokenProgram,
+    programAddress = TOKEN_WRAP_PROGRAM_ADDRESS,
 }: SingleSignerWrapArgs): Promise<SingleSignerWrapResult> {
     const {
         unwrappedMint,
@@ -92,6 +115,7 @@ export async function singleSignerWrap({
         recipientWrappedTokenAccount,
         transferAuthority,
         unwrappedEscrow,
+        devFeeTokenAccount,
     } = await resolveAddrs({
         rpc,
         payer,
@@ -101,6 +125,14 @@ export async function singleSignerWrap({
         inputUnwrappedTokenProgram,
         wrappedTokenProgram,
         inputRecipientTokenAccount,
+        programAddress,
+    });
+
+    const { ixs: createDevFeeIxs } = await createDevFeeTokenAccount({
+        payer,
+        unwrappedMint,
+        unwrappedTokenProgram,
+        devFeeTokenAccount,
     });
 
     const ix = await buildWrapIx({
@@ -113,12 +145,15 @@ export async function singleSignerWrap({
         wrappedMintAuthority,
         recipientWrappedTokenAccount,
         unwrappedTokenProgram,
+        devFeeTokenAccount,
+        programAddress,
     });
 
     return {
-        ixs: [ix],
+        ixs: [...createDevFeeIxs, ix],
         recipientWrappedTokenAccount,
         escrowAccount: unwrappedEscrow,
+        devFeeTokenAccount,
         amount: BigInt(amount),
     };
 }
@@ -133,6 +168,7 @@ async function resolveAddrs({
     inputUnwrappedMint,
     inputRecipientTokenAccount,
     inputUnwrappedTokenProgram,
+    programAddress,
 }: {
     rpc: Rpc<GetAccountInfoApi>;
     payer: TransactionSigner;
@@ -142,11 +178,12 @@ async function resolveAddrs({
     inputUnwrappedMint?: Address;
     inputRecipientTokenAccount?: Address;
     inputUnwrappedTokenProgram?: Address;
+    programAddress: Address;
 }) {
     const unwrappedMint = inputUnwrappedMint ?? (await getMintFromTokenAccount(rpc, unwrappedTokenAccount));
     const unwrappedTokenProgram = inputUnwrappedTokenProgram ?? (await getOwnerFromAccount(rpc, unwrappedTokenAccount));
-    const [wrappedMint] = await findWrappedMintPda({ unwrappedMint, wrappedTokenProgram });
-    const [wrappedMintAuthority] = await findWrappedMintAuthorityPda({ wrappedMint });
+    const [wrappedMint] = await findWrappedMintPda({ unwrappedMint, wrappedTokenProgram }, { programAddress });
+    const [wrappedMintAuthority] = await findWrappedMintAuthorityPda({ wrappedMint }, { programAddress });
     const recipientWrappedTokenAccount =
         inputRecipientTokenAccount ??
         (
@@ -161,11 +198,13 @@ async function resolveAddrs({
         mint: unwrappedMint,
         tokenProgram: unwrappedTokenProgram,
     });
+    const [devFeeTokenAccount] = await findDevFeeTokenAccountPda({ unwrappedMint, unwrappedTokenProgram });
 
     const transferAuthority = inputTransferAuthority ?? payer;
 
     return {
         unwrappedEscrow,
+        devFeeTokenAccount,
         transferAuthority,
         unwrappedMint,
         unwrappedTokenProgram,
@@ -186,12 +225,16 @@ async function buildWrapIx({
     wrappedMint,
     wrappedMintAuthority,
     multiSigners = [],
+    devFeeTokenAccount: inputDevFeeTokenAccount,
+    programAddress = TOKEN_WRAP_PROGRAM_ADDRESS,
 }: IxBuilderArgs): Promise<Instruction> {
     const [unwrappedEscrow] = await findAssociatedTokenPda({
         owner: wrappedMintAuthority,
         mint: unwrappedMint,
         tokenProgram: unwrappedTokenProgram,
     });
+    const devFeeTokenAccount =
+        inputDevFeeTokenAccount ?? (await findDevFeeTokenAccountPda({ unwrappedMint, unwrappedTokenProgram }))[0];
 
     const wrapInstructionInput: WrapInput = {
         recipientWrappedTokenAccount,
@@ -202,10 +245,11 @@ async function buildWrapIx({
         unwrappedTokenAccount,
         unwrappedMint,
         unwrappedEscrow,
+        devFeeTokenAccount,
         transferAuthority,
         amount: BigInt(amount),
         multiSigners,
     };
 
-    return getWrapInstruction(wrapInstructionInput);
+    return getWrapInstruction(wrapInstructionInput, { programAddress });
 }

@@ -1,5 +1,13 @@
 # SPL Token Wrap Program
 
+## Secrets mainnet restoration — October 20, 2026
+
+This fork is deployed at `4Rp8SZWMPgCuhTKpKSDMzrSejjQpmQBN9DZgPdsp8i6X`. It preserves escrow/supply pricing, confidential Token-2022 mints and the existing 0.1 bp wrap/unwrap fee. The Rust program, CLI, IDL and TypeScript client defaults use the replacement address.
+
+The original fork at `BDFzgK2BjLoZbV6SEewxQyf9eaXyvqKo4JPMsSybsmMs` is closed. The replacement derives separate mints, authorities and escrows and cannot unlock original backing. The [Secrets app](https://secretsfun.xyz) retains those holdings as legacy records and blocks original-wrapper deposits and redemptions.
+
+`cargo build-sbf --manifest-path program/Cargo.toml` reproduces the deployed 457,944-byte binary, SHA-256 `9e8a96091c11fc7f24ed7e2c4ff9e31ff60b70ee5cba8936e0463f9060ee1ffe`. Verification included 121 passing Rust tests (one pre-existing ignored), 13 TypeScript client tests, a complete local confidential-transfer flow, and read-only checks of the production program and cults. No keypairs or deployment credentials are included.
+
 [![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/solana-program/token-wrap/main.yml?logo=GitHub)](https://github.com/solana-program/token-wrap/actions/workflows/main.yml)
 [![Crates.io](https://img.shields.io/crates/v/spl-token-wrap-cli)](https://crates.io/crates/spl-token-wrap-cli)
 [![npm](https://img.shields.io/npm/v/@solana-program/token-wrap)](https://www.npmjs.com/package/@solana-program/token-wrap)
@@ -8,7 +16,8 @@ This program enables the creation of "wrapped" versions of existing SPL tokens, 
 different token standards. If you are building an app with a mint/token and find yourself wishing you could take
 advantage of some of the latest features of a specific token program, this might be for you!
 
-- **Program ID:** `TwRapQCDhWkZRrDaHfZGuHxkZ91gHDRkyuzNqeU5MgR`
+- **Fork program ID:** `4Rp8SZWMPgCuhTKpKSDMzrSejjQpmQBN9DZgPdsp8i6X`
+- **Upstream program ID:** `TwRapQCDhWkZRrDaHfZGuHxkZ91gHDRkyuzNqeU5MgR`
 - **IDL:** [`./idl.json`](./idl.json)
 - **Docs & SDK Guide:** https://www.solana-program.com/docs/token-wrap
 
